@@ -1,0 +1,16 @@
+{
+  "name": "bm25",
+  "model": "bm25s",
+  "models_seen": [
+    "bm25s"
+  ],
+  "dataset": "scifact",
+  "depth": 20,
+  "max_words": 300,
+  "queries": 300,
+  "failures": 0,
+  "typesafe_sdk": "0.7.2",
+  "cohere_sdk": "7.1.1",
+  "run_at": "2026-09-28T18:10:38+00:00",
+  "machine": "srv1449613"
+}
