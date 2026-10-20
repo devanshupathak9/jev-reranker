@@ -92,6 +92,8 @@ Other options:
 ```bash
 python scripts/data.py --dataset nfcorpus          # any BEIR dataset
 python scripts/run.py --reranker cohere --cohere-model rerank-v4.0-pro --depth 50
+python scripts/run.py --reranker cohere --min-interval 6.5   # Cohere trial key: 10 calls/min
+python scripts/run.py --reranker bedrock-cohere            # Cohere via Amazon Bedrock (pip install boto3; AWS credentials)
 ```
 
 Set `DATASET` / `DEPTH` in the first notebook cell to match.

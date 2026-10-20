@@ -1,9 +1,10 @@
-"""The three rerankers under test. Each one takes a query plus candidate docs and
+"""The rerankers under test. Each one takes a query plus candidate docs and
 returns one score per doc, in input order.
 
 - BM25Reranker:   no reranking, keeps the first-stage order (the floor)
 - JevReranker:    TypeSafe Jev, one Noul (yes/no probability) per (query, doc)
 - CohereReranker: Cohere Rerank v2 endpoint
+- BedrockCohereReranker: the same Cohere Rerank models, called through Amazon Bedrock
 """
 
 import sys
@@ -92,4 +93,42 @@ class CohereReranker:
             latency_ms=latency_ms,
             model=self.model,
             usage={"search_units": billed.search_units if billed else None, "requests": 1},
+        )
+
+
+class BedrockCohereReranker:
+    """Cohere Rerank on Amazon Bedrock (invoke_model), one request per query.
+
+    Credentials come from the usual AWS chain (AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY,
+    AWS_PROFILE, or a Bedrock API key in AWS_BEARER_TOKEN_BEDROCK).
+    """
+
+    def __init__(self, client, model: str = "cohere.rerank-v3-5:0"):
+        self.client = client
+        self.model = model
+        # "cohere-" prefix so the notebook treats it as a Cohere run (cost, comparisons)
+        self.name = "cohere-bedrock-" + model.removeprefix("cohere.").split(":")[0]
+
+    def config(self) -> dict:
+        return {"name": self.name, "model": self.model}
+
+    def rerank(self, query: str, docs: list[dict]) -> RerankResult:
+        import json
+
+        start = time.perf_counter()
+        response = self.client.invoke_model(
+            modelId=self.model,
+            body=json.dumps({"api_version": 2, "query": query, "documents": [d["text"] for d in docs], "top_n": len(docs)}),
+        )
+        body = json.loads(response["body"].read())
+        latency_ms = (time.perf_counter() - start) * 1000
+        scores = [0.0] * len(docs)
+        for r in body["results"]:
+            scores[r["index"]] = r["relevance_score"]
+        billed = (body.get("meta") or {}).get("billed_units") or {}
+        return RerankResult(
+            scores=scores,
+            latency_ms=latency_ms,
+            model=self.model,
+            usage={"search_units": billed.get("search_units"), "requests": 1},
         )
