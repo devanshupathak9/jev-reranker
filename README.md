@@ -66,11 +66,8 @@ results/         run files, summary CSV, figures (commit these)
 ## Reproduce
 
 ```bash
-python -m venv .venv && source .venv/bin/activate
-pip install -r requirements.txt && pip install -e .
-cp .env.example .env            # add TYPESAFE_API_KEY and COHERE_API_KEY
-
-python -m pytest                # offline tests
+source setup.sh                 # creates + activates .venv, installs, runs offline tests, creates .env
+                                # then add TYPESAFE_API_KEY, JEV_MODEL and COHERE_API_KEY to .env
 python scripts/data.py          # download SciFact, build BM25 candidates
 python scripts/run.py --reranker bm25
 python scripts/run.py --reranker jev    --limit 5   # smoke test (a few cents); drop --limit for the full run
