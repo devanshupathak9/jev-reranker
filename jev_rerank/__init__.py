@@ -6,6 +6,6 @@
         print(r.score, r.text)
 """
 
-from .reranker import DEFAULT_PROMPT, CohereReranker, JevReranker, JevScores, RankedChunk, rerank
+from .reranker import DEFAULT_PROMPT, JevReranker, JevScores, RankedChunk, rerank
 
-__all__ = ["DEFAULT_PROMPT", "CohereReranker", "JevReranker", "JevScores", "RankedChunk", "rerank"]
+__all__ = ["DEFAULT_PROMPT", "JevReranker", "JevScores", "RankedChunk", "rerank"]

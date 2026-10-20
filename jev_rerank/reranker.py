@@ -1,8 +1,6 @@
-"""Rerank chunks for a query with TypeSafe Jev (or Cohere, for comparison).
+"""Rerank chunks for a query with TypeSafe Jev.
 
-Both rerankers share one interface:
-
-    reranker.rerank(query, chunks, top_n=5) -> list[RankedChunk]
+    JevReranker(model).rerank(query, chunks, top_n=5) -> list[RankedChunk]
 
 `chunks` can be plain strings or LangChain `Document`s (anything with a
 `page_content` attribute). Each RankedChunk keeps the original object, its
@@ -11,6 +9,7 @@ position in the input list and its relevance score, best first.
 
 from __future__ import annotations
 
+import os
 import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
@@ -56,44 +55,19 @@ def truncate(text: str, max_words: int | None) -> str:
     return text if len(words) <= max_words else " ".join(words[:max_words])
 
 
-class BaseReranker:
-    max_words: int | None = None
-
-    def score(self, query: str, texts: list[str]) -> list[float]:
-        raise NotImplementedError
-
-    def rerank(
-        self,
-        query: str,
-        chunks: Sequence[Any],
-        top_n: int | None = 5,
-        threshold: float | None = None,
-    ) -> list[RankedChunk]:
-        """Top `top_n` chunks, best first. `top_n=None` keeps all of them.
-
-        `threshold` additionally drops chunks scoring below it, so fewer than
-        `top_n` (possibly none) can come back.
-        """
-        if not chunks:
-            return []
-        texts = [truncate(chunk_text(c), self.max_words) for c in chunks]
-        scores = self.score(query, texts)
-        # sorted() is stable, so ties keep input order
-        ranked = sorted(
-            (RankedChunk(index=i, score=s, chunk=c) for i, (c, s) in enumerate(zip(chunks, scores))),
-            key=lambda r: -r.score,
-        )
-        if threshold is not None:
-            ranked = [r for r in ranked if r.score >= threshold]
-        return ranked if top_n is None else ranked[:top_n]
-
-
-class JevReranker(BaseReranker):
+class JevReranker:
     """Pointwise: score = P(yes) for "does this passage answer the query?".
 
     Every chunk gets its own request, so chunks can't influence each other;
     requests for one query run in parallel. Scores are probabilities in [0, 1],
     which is what makes `threshold` meaningful.
+
+    API key: pass `api_key=...`, or leave it out and set TYPESAFE_API_KEY in
+    the environment (e.g. load your .env with python-dotenv before creating
+    the reranker). The SDK raises a clear error if neither is set.
+
+    Model: pass `model=...`, or leave it out to use JEV_MODEL from the
+    environment; if that is unset too, the SDK default (jev-latest) is used.
     """
 
     def __init__(
@@ -113,7 +87,7 @@ class JevReranker(BaseReranker):
 
             client = TypeSafeClient(api_key=api_key, retry=RetryPolicy(max_retries=max_retries), timeout=timeout)
         self.client = client
-        self.model = model
+        self.model = model or os.environ.get("JEV_MODEL") or None
         self.prompt = prompt
         self.concurrency = concurrency
         self.max_words = max_words
@@ -144,39 +118,30 @@ class JevReranker(BaseReranker):
     def score(self, query: str, texts: list[str]) -> list[float]:
         return self.score_detailed(query, texts).scores
 
-
-class CohereReranker(BaseReranker):
-    """Cohere Rerank v2, one request per query. Same interface as JevReranker."""
-
-    def __init__(
+    def rerank(
         self,
-        model: str = "rerank-v3.5",
-        *,
-        api_key: str | None = None,
-        client=None,
-        max_tokens_per_doc: int = 512,
-        max_words: int | None = None,
-    ):
-        if client is None:
-            import cohere
+        query: str,
+        chunks: Sequence[Any],
+        top_n: int | None = 5,
+        threshold: float | None = None,
+    ) -> list[RankedChunk]:
+        """Top `top_n` chunks, best first. `top_n=None` keeps all of them.
 
-            client = cohere.ClientV2(api_key=api_key)  # falls back to CO_API_KEY / COHERE_API_KEY
-        self.client = client
-        self.model = model
-        self.max_tokens_per_doc = max_tokens_per_doc
-        self.max_words = max_words
-
-    def score(self, query: str, texts: list[str]) -> list[float]:
-        response = self.client.v2.rerank(
-            model=self.model,
-            query=query,
-            documents=texts,
-            max_tokens_per_doc=self.max_tokens_per_doc,
+        `threshold` additionally drops chunks scoring below it, so fewer than
+        `top_n` (possibly none) can come back.
+        """
+        if not chunks:
+            return []
+        texts = [truncate(chunk_text(c), self.max_words) for c in chunks]
+        scores = self.score(query, texts)
+        # sorted() is stable, so ties keep input order
+        ranked = sorted(
+            (RankedChunk(index=i, score=s, chunk=c) for i, (c, s) in enumerate(zip(chunks, scores))),
+            key=lambda r: -r.score,
         )
-        scores = [0.0] * len(texts)
-        for r in response.results:
-            scores[r.index] = r.relevance_score
-        return scores
+        if threshold is not None:
+            ranked = [r for r in ranked if r.score >= threshold]
+        return ranked if top_n is None else ranked[:top_n]
 
 
 def rerank(query: str, chunks: Sequence[Any], top_n: int | None = 5, threshold: float | None = None, **kwargs) -> list[RankedChunk]:

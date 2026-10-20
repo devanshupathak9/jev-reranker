@@ -7,13 +7,14 @@ Written for a Medium article. The reranker itself is a small importable library,
 ## Library
 
 ```bash
-pip install -e .                     # or: pip install -e ".[cohere]"
+pip install -e .
 ```
 
 ```python
 from jev_rerank import JevReranker
 
-jev = JevReranker(model="jev-...")   # reads TYPESAFE_API_KEY; or api_key="..."
+jev = JevReranker()                  # key from TYPESAFE_API_KEY, model from JEV_MODEL
+# or explicitly: JevReranker(model="jev-...", api_key="...")
 top = jev.rerank("Does vitamin D reduce fractures?", chunks, top_n=5)
 for r in top:
     print(r.index, r.score, r.text)  # r.chunk is your original str / Document
@@ -22,8 +23,16 @@ for r in top:
 - `chunks`: a list of strings or LangChain `Document`s.
 - Returns a `RankedChunk` (`index`, `score`, `chunk`) per kept chunk, best first.
 - `top_n=None` keeps every chunk. `threshold=0.5` also drops chunks with P(relevant) < 0.5, so you can get fewer than `top_n`.
-- `max_words=300` truncates chunks before scoring. `prompt=` changes the yes/no question.
-- `CohereReranker("rerank-v3.5")` has the same interface, so you can swap one for the other.
+- `max_words=300` truncates chunks before scoring.
+- `prompt=` is the yes/no question Jev answers for each (query, chunk) pair. Default: *"Does this passage contain information that answers the query?"* The score is P(yes).
+
+Try it (needs `TYPESAFE_API_KEY` and `JEV_MODEL` in `.env`):
+
+```bash
+python scripts/try_jev.py                                   # built-in example
+python scripts/try_jev.py --query "..." --chunks "chunk one" "chunk two" --top-n 1
+python scripts/try_jev.py --prompt "Is this passage about the same topic as the query?"
+```
 - One-off call: `from jev_rerank import rerank; rerank(query, chunks, top_n=5, model="jev-...")`.
 
 
@@ -52,8 +61,9 @@ BEIR SciFact (300 queries)
 ## Project layout
 
 ```
-jev_rerank/      the library: JevReranker, CohereReranker
+jev_rerank/      the library: JevReranker
 scripts/
+  try_jev.py     try the library on your own query / chunks
   data.py        download BEIR dataset, build BM25 candidates
   rerankers.py   BM25 / Jev / Cohere rerankers for the benchmark (Jev uses jev_rerank)
   run.py         rerank all queries, cache API calls, save results/<dataset>/*.jsonl

@@ -2,7 +2,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from jev_rerank import CohereReranker, JevReranker
+from jev_rerank import JevReranker
 
 CHUNKS = ["cats purr", "dogs bark", "dogs wag tails"]
 
@@ -21,15 +21,6 @@ class FakeJev:
             usage=SimpleNamespace(input_tokens=10),
             model="jev-test-1",
         )
-
-
-class FakeCohere:
-    def __init__(self):
-        self.v2 = self
-
-    def rerank(self, model, query, documents, max_tokens_per_doc):
-        results = [SimpleNamespace(index=1, relevance_score=0.8), SimpleNamespace(index=0, relevance_score=0.2)]
-        return SimpleNamespace(results=results)
 
 
 def Document(page_content, metadata=None):
@@ -56,7 +47,8 @@ def test_documents_are_returned_as_is():
     assert top[0].chunk is docs[1]
 
 
-def test_one_jev_request_per_chunk_with_model_and_usage():
+def test_one_jev_request_per_chunk_with_model_and_usage(monkeypatch):
+    monkeypatch.delenv("JEV_MODEL", raising=False)
     client = FakeJev()
     result = JevReranker("jev-test", client=client).score_detailed("q", CHUNKS[:2])
     assert result.scores == [0.1, 0.9]
@@ -77,6 +69,15 @@ def test_bad_chunk_type():
         JevReranker(client=FakeJev()).rerank("q", [42])
 
 
-def test_cohere_same_interface():
-    top = CohereReranker(client=FakeCohere()).rerank("q", CHUNKS[:2], top_n=1)
-    assert (top[0].index, top[0].score) == (1, 0.8)
+def test_model_falls_back_to_jev_model_env(monkeypatch):
+    monkeypatch.setenv("JEV_MODEL", "jev-from-env")
+    assert JevReranker(client=FakeJev()).model == "jev-from-env"
+    assert JevReranker("jev-explicit", client=FakeJev()).model == "jev-explicit"
+
+
+def test_missing_api_key_is_a_clear_error(monkeypatch):
+    from typesafe_sdk import TypeSafeError
+
+    monkeypatch.delenv("TYPESAFE_API_KEY", raising=False)
+    with pytest.raises(TypeSafeError, match="TYPESAFE_API_KEY"):
+        JevReranker()
