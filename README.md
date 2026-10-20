@@ -2,7 +2,30 @@
 
 A small experiment comparing **TypeSafe Jev** and **Cohere Rerank** as rerankers in a RAG pipeline, and testing whether Jev's probabilities work as a **chunk filter** (keep chunks with score ≥ t instead of a fixed top-k).
 
-Written for a Medium article. It's an experiment, not a library.
+Written for a Medium article. The reranker itself is a small importable library, `jev_rerank`; the benchmark runs through it.
+
+## Library
+
+```bash
+pip install -e .                     # or: pip install -e ".[cohere]"
+```
+
+```python
+from jev_rerank import JevReranker
+
+jev = JevReranker(model="jev-...")   # reads TYPESAFE_API_KEY; or api_key="..."
+top = jev.rerank("Does vitamin D reduce fractures?", chunks, top_n=5)
+for r in top:
+    print(r.index, r.score, r.text)  # r.chunk is your original str / Document
+```
+
+- `chunks`: a list of strings or LangChain `Document`s.
+- Returns a `RankedChunk` (`index`, `score`, `chunk`) per kept chunk, best first.
+- `top_n=None` keeps every chunk. `threshold=0.5` also drops chunks with P(relevant) < 0.5, so you can get fewer than `top_n`.
+- `max_words=300` truncates chunks before scoring. `prompt=` changes the yes/no question.
+- `CohereReranker("rerank-v3.5")` has the same interface, so you can swap one for the other.
+- One-off call: `from jev_rerank import rerank; rerank(query, chunks, top_n=5, model="jev-...")`.
+
 
 ## Questions
 
@@ -29,13 +52,13 @@ BEIR SciFact (300 queries)
 ## Project layout
 
 ```
+jev_rerank/      the library: JevReranker, CohereReranker
 scripts/
   data.py        download BEIR dataset, build BM25 candidates
-  rerankers.py   BM25 / Jev / Cohere rerankers
+  rerankers.py   BM25 / Jev / Cohere rerankers for the benchmark (Jev uses jev_rerank)
   run.py         rerank all queries, cache API calls, save results/<dataset>/*.jsonl
   metrics.py     nDCG, MRR, recall, threshold filter, calibration
-  run_all.sh     the whole pipeline in one command
-tests/           unit tests (no API keys needed)
+tests/           library unit tests (no API keys needed)
 analysis.ipynb   tables and figures for the article
 results/         run files, summary CSV, figures (commit these)
 ```
@@ -44,12 +67,14 @@ results/         run files, summary CSV, figures (commit these)
 
 ```bash
 python -m venv .venv && source .venv/bin/activate
-pip install -r requirements.txt
+pip install -r requirements.txt && pip install -e .
 cp .env.example .env            # add TYPESAFE_API_KEY and COHERE_API_KEY
 
-pytest                          # offline tests
-scripts/run_all.sh 5            # smoke test on 5 queries (costs a few cents)
-scripts/run_all.sh              # full run
+python -m pytest                # offline tests
+python scripts/data.py          # download SciFact, build BM25 candidates
+python scripts/run.py --reranker bm25
+python scripts/run.py --reranker jev    --limit 5   # smoke test (a few cents); drop --limit for the full run
+python scripts/run.py --reranker cohere --limit 5
 jupyter notebook analysis.ipynb # tables and figures -> results/figures/
 ```
 
@@ -60,7 +85,6 @@ Other options:
 ```bash
 python scripts/data.py --dataset nfcorpus          # any BEIR dataset
 python scripts/run.py --reranker cohere --cohere-model rerank-v4.0-pro --depth 50
-DATASET=fiqa DEPTH=50 scripts/run_all.sh
 ```
 
 Set `DATASET` / `DEPTH` in the first notebook cell to match.

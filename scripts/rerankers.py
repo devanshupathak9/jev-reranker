@@ -6,11 +6,14 @@ returns one score per doc, in input order.
 - CohereReranker: Cohere Rerank v2 endpoint
 """
 
+import sys
 import time
-from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field
+from pathlib import Path
 
-JEV_PROMPT = "Does this passage contain information that answers the query?"
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from jev_rerank import DEFAULT_PROMPT as JEV_PROMPT  # noqa: E402
+from jev_rerank import JevReranker as LibJevReranker  # noqa: E402
 
 
 @dataclass
@@ -35,44 +38,29 @@ class BM25Reranker:
 
 
 class JevReranker:
-    """Pointwise: score = P(yes) for "does this passage answer the query?".
+    """The library's JevReranker (jev_rerank), wrapped to record usage and latency.
 
-    Every doc gets its own request so passages can't influence each other.
-    Requests for one query run in parallel, so latency_ms is the wall-clock
-    time a RAG pipeline would wait for that query.
+    latency_ms is the wall-clock time a RAG pipeline would wait for that query,
+    since one query's requests run in parallel.
     """
 
     name = "jev"
 
     def __init__(self, client, model: str, prompt: str = JEV_PROMPT, concurrency: int = 16):
-        self.client = client
         self.model = model
         self.prompt = prompt
-        self.concurrency = concurrency
+        self.jev = LibJevReranker(model, client=client, prompt=prompt, concurrency=concurrency)
 
     def config(self) -> dict:
         return {"name": self.name, "model": self.model, "prompt": self.prompt}
 
-    def _score(self, query: str, passage: str):
-        from typesafe_sdk import Noul
-
-        response = self.client.system_one(
-            state={"query": query, "passage": passage},
-            questions={"relevant": Noul(instructions=self.prompt)},
-            model=self.model,
-        )
-        return response.nouls["relevant"].noul, response.usage.input_tokens or 0, response.model
-
     def rerank(self, query: str, docs: list[dict]) -> RerankResult:
-        start = time.perf_counter()
-        with ThreadPoolExecutor(max_workers=self.concurrency) as pool:
-            answers = list(pool.map(lambda d: self._score(query, d["text"]), docs))
-        latency_ms = (time.perf_counter() - start) * 1000
+        result = self.jev.score_detailed(query, [d["text"] for d in docs])
         return RerankResult(
-            scores=[p for p, _, _ in answers],
-            latency_ms=latency_ms,
-            model=answers[0][2] if answers else self.model,
-            usage={"input_tokens": sum(t for _, t, _ in answers), "requests": len(docs)},
+            scores=result.scores,
+            latency_ms=result.latency_ms,
+            model=result.model,
+            usage={"input_tokens": result.input_tokens, "requests": result.requests},
         )
 
 

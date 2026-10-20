@@ -1,0 +1,16 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "jev-rerank"
+version = "0.1.0"
+description = "Rerank RAG chunks with TypeSafe Jev (Cohere Rerank included for comparison)"
+requires-python = ">=3.10"
+dependencies = ["typesafe-sdk>=0.7.2"]
+
+[project.optional-dependencies]
+cohere = ["cohere>=7.1"]
+
+[tool.setuptools]
+packages = ["jev_rerank"]
