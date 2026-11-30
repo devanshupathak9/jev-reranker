@@ -1,5 +1,6 @@
 typesafe-sdk==0.7.2
 cohere==7.1.1
+boto3==1.43.115
 bm25s==0.3.11
 python-dotenv==1.2.3
 pandas==3.0.6

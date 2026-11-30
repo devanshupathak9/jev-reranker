@@ -123,7 +123,7 @@ def test_llm_retries_an_incomplete_answer_then_succeeds():
 
 def test_llm_raises_when_answers_stay_bad():
     client = FakeBedrock(bad_first=5)
-    with pytest.raises(ValueError, match="bad judgments after 2 attempts"):
+    with pytest.raises(ValueError, match="bad judgments after 3 attempts"):
         BedrockLLMReranker(client, model="m", name="n").rerank("q", docs("good", "bad"))
 
 
@@ -164,3 +164,31 @@ def test_laya_one_noul_per_chunk_in_one_batch_call():
     assert q["type"] == "noul" and q["instructions"].startswith("Does this passage")
     assert router.requests[0]["model"] == "english"
     assert "extra" not in result.to_dict()
+
+
+def test_parse_judgments_accepts_other_id_spellings():
+    content = [{"toolUse": {"input": {"judgments": [
+        {"passage_id": 2, "relevance": 90, "relevant": True},
+        {"id": "passage 3", "relevance": 50, "relevant": False},
+        {"ID": "1", "relevance": 10, "relevant": False},
+    ]}}}]
+    assert [j["id"] for j in parse_judgments(content, 3)] == [2, 3, 1]
+
+
+def test_parse_judgments_rejects_a_judgment_without_any_id():
+    content = [{"toolUse": {"input": {"judgments": [{"relevance": 5, "relevant": False}]}}}]
+    with pytest.raises(ValueError, match="no passage id"):
+        parse_judgments(content, 1)
+
+
+def test_parse_judgments_skips_empty_entries():
+    content = [{"toolUse": {"input": {"judgments": [
+        {"id": 2, "relevance": 90, "relevant": True}, {}, {"id": 1, "relevance": 10, "relevant": False}, {},
+    ]}}}]
+    assert [j["id"] for j in parse_judgments(content, 2)] == [2, 1]
+
+
+def test_parse_judgments_rejects_missing_relevance_so_it_is_retried():
+    content = [{"toolUse": {"input": {"judgments": [{"id": 1, "relevant": True}]}}}]
+    with pytest.raises(ValueError, match="no numeric relevance"):
+        parse_judgments(content, 1)

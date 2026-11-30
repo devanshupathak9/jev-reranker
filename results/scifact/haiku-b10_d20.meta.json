@@ -1,0 +1,22 @@
+{
+  "name": "haiku-b10",
+  "model": "us.anthropic.claude-haiku-5-5",
+  "batch_size": 10,
+  "temperature": null,
+  "prompt_version": "batch-v1",
+  "prompt": "You judge passage relevance for a retrieval system.\n\nFor the query, judge every passage on its own against this absolute scale:\n- 90-100: directly answers the query or contains the specific evidence it asks about\n- 60-89: substantially relevant; answers part of it or gives strong supporting evidence\n- 30-59: same topic, but does not answer the query\n- 0-29: unrelated or only superficially related\n\nPassages arrive in separate batches and scores are compared across batches, so use the\nscale as written and do not spread scores out just within this batch.\nSet \"relevant\" to true only if the passage contains information that answers the query.\nReturn every passage id exactly once, ordered from most to least relevant.",
+  "models_seen": [
+    "us.anthropic.claude-haiku-5-5"
+  ],
+  "dataset": "scifact",
+  "depth": 20,
+  "max_words": 300,
+  "queries": 300,
+  "failures": 8,
+  "typesafe_sdk": "0.7.2",
+  "cohere_sdk": "7.1.1",
+  "laya": "0.5.8",
+  "boto3": "1.43.115",
+  "run_at": "2026-11-30T20:02:27+00:00",
+  "machine": "Devanshus-MacBook-Air-472.local"
+}

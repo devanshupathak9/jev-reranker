@@ -95,6 +95,28 @@ def user_message(query: str, texts: list[str]) -> str:
     return f"<query>\n{query}\n</query>\n\n{passages}\n\nJudge all {len(texts)} passages with the {TOOL_NAME} tool."
 
 
+ID_KEYS = ("id", "passage_id", "passageId", "passage", "ID", "Id", "index", "idx", "passage_number")
+
+
+def passage_id(judgment: dict) -> int:
+    """The passage number of one judgment. Nova Lite sometimes names the field differently
+    (e.g. passage_id) or writes it as text ("3", "passage 3"), so accept those too."""
+    if not isinstance(judgment, dict):
+        raise ValueError(f"judgment is not an object: {judgment!r}")
+    keys = [k for k in ID_KEYS if k in judgment] or [k for k in judgment if "id" in k.lower()]
+    if not keys:
+        raise ValueError(f"no passage id in judgment {judgment!r}")
+    value = judgment[keys[0]]
+    if isinstance(value, bool):
+        raise ValueError(f"bad passage id {value!r}")
+    if isinstance(value, (int, float)):
+        return int(value)
+    digits = re.findall(r"\d+", str(value))
+    if len(digits) != 1:
+        raise ValueError(f"bad passage id {value!r}")
+    return int(digits[0])
+
+
 def parse_judgments(content: list[dict], n: int) -> list[dict]:
     """Judgments in returned order (best first), checked to cover ids 1..n exactly once."""
     payload = next((b["toolUse"]["input"] for b in content if "toolUse" in b), None)
@@ -109,9 +131,16 @@ def parse_judgments(content: list[dict], n: int) -> list[dict]:
     judgments = payload.get("judgments")
     if not isinstance(judgments, list):
         raise ValueError(f"no 'judgments' list in {str(payload)[:200]!r}")
-    ids = [int(j["id"]) for j in judgments]
+    # Nova Lite sometimes adds an empty {} entry to the list: skip those, then check coverage.
+    judgments = [{**j, "id": passage_id(j)} for j in judgments if j != {}]
+    ids = [j["id"] for j in judgments]
     if sorted(ids) != list(range(1, n + 1)):
         raise ValueError(f"expected ids 1..{n} exactly once, got {ids}")
+    for j in judgments:  # checked here, inside the retry loop, not later while scoring
+        if isinstance(j.get("relevance"), bool) or not isinstance(j.get("relevance"), (int, float)):
+            raise ValueError(f"no numeric relevance in judgment {j!r}")
+        if not isinstance(j.get("relevant"), bool):
+            raise ValueError(f"no boolean 'relevant' in judgment {j!r}")
     return judgments
 
 
@@ -123,7 +152,7 @@ class BedrockLLMReranker:
         name: str,
         batch_size: int = 10,
         concurrency: int = 4,
-        max_attempts: int = 2,
+        max_attempts: int = 3,
         temperature: float = 0.0,
     ):
         if batch_size < 1:

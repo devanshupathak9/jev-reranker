@@ -53,7 +53,19 @@ Then fill in `.env` (see `.env.example`):
 - **Cohere API:** `COHERE_API_KEY`, only needed for `--reranker cohere`.
 - **Prices:** the `*_USD_PER_*` values for the notebook's cost column; already filled in `.env.example`.
 
-Laya runs locally and needs `pip install laya` (pulls in torch).
+Laya is optional and runs locally: `pip install -r requirements-laya.txt` (pulls in torch; the checkpoint downloads from Hugging Face on first run).
+
+### How Bedrock is used
+
+Cohere, Haiku and Nova Lite all run on Amazon Bedrock through `boto3` (`bedrock-runtime`), with your normal AWS credentials (`.env`, `AWS_PROFILE` or `aws sso login`). Default region `us-east-1`; the `us.` IDs are cross-region inference profiles.
+
+| Reranker | Bedrock model ID | API |
+|---|---|---|
+| `bedrock-cohere` | `cohere.rerank-v3-5:0` | `InvokeModel`, one request per query |
+| `haiku` | `us.anthropic.claude-haiku-5-5` | `InvokeModel` (Messages API body), forced tool call |
+| `nova-lite` | `us.amazon.nova-lite-v1:0` | `Converse`, forced tool call |
+
+Enable these models under **Bedrock → Model access** in the AWS console. Override the IDs with `--bedrock-model` (Cohere) or `--llm-model` (Haiku / Nova Lite), e.g. `--llm-model global.anthropic.claude-haiku-5-5`, which skips the 10% regional premium.
 
 ## Reproduce
 
@@ -100,7 +112,28 @@ results/             run outputs, summary CSV, figures
 
 ## Results
 
-_Coming soon._
+SciFact, 300 queries, BM25 top-20 reranked. Quality is measured on the 290 queries that every reranker answered; cost is computed from the token and search counts the runs actually recorded.
+
+| Metric | Jev | Cohere 3.5 | Haiku 5.5 | Nova Lite | Laya | BM25 | Best |
+|---|---|---|---|---|---|---|---|
+| nDCG@10 | **0.735** | 0.729 | 0.723 | 0.705 | 0.530 | 0.655 | Jev = Cohere = Haiku |
+| MRR@10 | **0.722** | 0.710 | 0.702 | 0.685 | 0.464 | 0.625 | Jev |
+| Recall@10 | 0.810 | 0.806 | **0.813** | 0.798 | 0.758 | 0.766 | Haiku (tiny margin) |
+| Calibration error (ECE, lower is better) | **0.04** | 0.08 | 0.18 | 0.21 | 0.25 | – | Jev |
+| Cost per 1K queries | **$0.55** | $2.00 | $1.68 | $0.60 | $0 (local) | $0 | Jev |
+| Total cost, 300 queries | **$0.17** | $0.60 | $0.49 | $0.18 | $0 | $0 | Jev |
+| Latency per query (median) | 570 ms | **449 ms** | 1.5 s | 2.0 s | 9.4 s | – | Cohere |
+| Failed queries | **0** | **0** | 8 (safety refusals) | 2 (empty answers) | **0** | 0 | Jev / Cohere / Laya |
+
+- **Ranking:** Jev, Cohere and Haiku are statistically tied (paired bootstrap, 95% CI of the nDCG@10 difference includes 0). Nova Lite is significantly below Jev (+0.031, CI [+0.010, +0.052]). Laya ranks worse than plain BM25.
+- **Chunk filter:** Jev's scores are calibrated, so a threshold means what it says. At t = 0.1, Jev keeps 2.9 chunks per query on average and keeps 87% of the relevant ones, close to a fixed top-3 (89%), but the count adapts per query. At t = 0.05 it keeps 5.0 chunks with 97% recall. The other rerankers can filter about as well at a tuned threshold, but their scores aren't probabilities, so the threshold has to be tuned per dataset. At t = 0.1, 10% of queries keep no chunk, so fall back to the top chunk.
+- **Reliability:** Haiku 5.5's safety classifier refused 8 biomedical queries (2.7%, category `bio`). Nova Lite returned an empty answer for 2 queries even after 3 attempts.
+
+**Verdict:** Jev matches Cohere Rerank on quality at about a quarter of the price, never failed, and is the only reranker whose score works directly as a relevance probability for threshold filtering.
+
+Figures: [nDCG](results/figures/scifact_ndcg.png) · [chunk filter](results/figures/scifact_chunk_filter.png) · [calibration](results/figures/scifact_calibration.png) · [latency](results/figures/scifact_latency.png). Full table: [`results/scifact_summary_d20.csv`](results/scifact_summary_d20.csv).
+
+Models: `jev-1.13.0`, `cohere.rerank-v3-5:0`, `us.anthropic.claude-haiku-5-5`, `us.amazon.nova-lite-v1:0` (batches of 10), Laya 0.5.8 `english`. Run 30 Nov – 1 Dec 2026; prices as in `.env.example`.
 
 ## Limitations
 
