@@ -1,5 +1,6 @@
-"""A small general-purpose LLM (Claude Haiku 4.5, Amazon Nova Lite) used as a reranker
-through Amazon Bedrock's Converse API.
+"""A small general-purpose LLM (Claude Haiku 5.5, Amazon Nova Lite) used as a reranker
+through Amazon Bedrock. Claude models go through InvokeModel (the native Messages API
+shape; Claude 5-family models aren't served by Converse), other models through Converse.
 
 Unlike Jev (one request per chunk), the LLM sees a *batch* of chunks per request
 (default 10) and returns, for every chunk:
@@ -12,6 +13,9 @@ The final score is relevance / 100, minus a tiny rank-based tie-break
 stay in [0, 1], so the threshold filter and calibration analyses still apply,
 though they are the model's written-out numbers, not probabilities.
 
+Claude 5-family models reject `temperature`, so it's left out for them (config shows None).
+With a forced tool call they answer without a thinking block.
+
 One query's batches run in parallel. A response that doesn't cover every chunk
 exactly once is retried, then raised, so run.py records the query as failed.
 """
@@ -19,6 +23,7 @@ exactly once is retried, then raised, so run.py records the query as failed.
 from __future__ import annotations
 
 import json
+import re
 import time
 from concurrent.futures import ThreadPoolExecutor
 
@@ -27,7 +32,7 @@ from rerankers import RerankResult
 # Bedrock cross-region inference profiles ("us." prefix). Pass --llm-model to use
 # another region's profile (e.g. "eu." / "apac." / "global.").
 DEFAULT_MODELS = {
-    "haiku": "us.anthropic.claude-haiku-4-5-20251001-v1:0",
+    "haiku": "us.anthropic.claude-haiku-5-5",
     "nova-lite": "us.amazon.nova-lite-v1:0",
 }
 
@@ -76,6 +81,15 @@ TOOL_SPEC = {
 }
 
 
+def is_claude(model: str) -> bool:
+    return "anthropic.claude" in model
+
+
+def accepts_temperature(model: str) -> bool:
+    """Claude 5-family models return a 400 error if temperature / top_p / top_k are sent."""
+    return not re.search(r"claude-(haiku|sonnet|opus|fable|mythos)-[5-9]", model)
+
+
 def user_message(query: str, texts: list[str]) -> str:
     passages = "\n\n".join(f'<passage id="{i}">\n{t}\n</passage>' for i, t in enumerate(texts, 1))
     return f"<query>\n{query}\n</query>\n\n{passages}\n\nJudge all {len(texts)} passages with the {TOOL_NAME} tool."
@@ -120,7 +134,7 @@ class BedrockLLMReranker:
         self.batch_size = batch_size
         self.concurrency = concurrency
         self.max_attempts = max_attempts
-        self.temperature = temperature
+        self.temperature = temperature if accepts_temperature(model) else None
 
     def config(self) -> dict:
         return {
@@ -135,22 +149,61 @@ class BedrockLLMReranker:
     def _judge_batch(self, query: str, texts: list[str]) -> tuple[list[dict], int, int, int]:
         """(judgments best-first, input tokens, output tokens, requests made)."""
         in_tok = out_tok = 0
+        call = self._invoke_claude if is_claude(self.model) else self._converse
         for attempt in range(1, self.max_attempts + 1):
-            response = self.client.converse(
-                modelId=self.model,
-                system=[{"text": SYSTEM_PROMPT}],
-                messages=[{"role": "user", "content": [{"text": user_message(query, texts)}]}],
-                inferenceConfig={"temperature": self.temperature, "maxTokens": 200 + 40 * len(texts)},
-                toolConfig={"tools": [TOOL_SPEC], "toolChoice": {"tool": {"name": TOOL_NAME}}},
-            )
-            usage = response.get("usage", {})
-            in_tok += usage.get("inputTokens", 0)
-            out_tok += usage.get("outputTokens", 0)
             try:
-                return parse_judgments(response["output"]["message"]["content"], len(texts)), in_tok, out_tok, attempt
+                content, i, o = call(query, texts)
+                in_tok += i
+                out_tok += o
+                return parse_judgments(content, len(texts)), in_tok, out_tok, attempt
             except (ValueError, KeyError, TypeError) as e:
                 if attempt == self.max_attempts:
                     raise ValueError(f"bad judgments after {attempt} attempts: {e}") from e
+
+    def _converse(self, query: str, texts: list[str]) -> tuple[list[dict], int, int]:
+        """Bedrock Converse (Nova, older Claude). Returns (content blocks, input tokens, output tokens)."""
+        inference = {"maxTokens": 200 + 40 * len(texts)}
+        if self.temperature is not None:
+            inference["temperature"] = self.temperature
+        response = self.client.converse(
+            modelId=self.model,
+            system=[{"text": SYSTEM_PROMPT}],
+            messages=[{"role": "user", "content": [{"text": user_message(query, texts)}]}],
+            inferenceConfig=inference,
+            toolConfig={"tools": [TOOL_SPEC], "toolChoice": {"tool": {"name": TOOL_NAME}}},
+        )
+        usage = response.get("usage", {})
+        return response["output"]["message"]["content"], usage.get("inputTokens", 0), usage.get("outputTokens", 0)
+
+    def _invoke_claude(self, query: str, texts: list[str]) -> tuple[list[dict], int, int]:
+        """Bedrock InvokeModel with a Messages API body. Content is returned in Converse's
+        block shape ({"toolUse": {"input": ...}} / {"text": ...}) so parse_judgments handles both."""
+        spec = TOOL_SPEC["toolSpec"]
+        body = {
+            "anthropic_version": "bedrock-2023-05-31",
+            "max_tokens": 300 + 60 * len(texts),  # newer tokenizer: ~30% more tokens than Haiku 4.5
+            "system": SYSTEM_PROMPT,
+            "messages": [{"role": "user", "content": [{"type": "text", "text": user_message(query, texts)}]}],
+            "tools": [{"name": spec["name"], "description": spec["description"],
+                       "input_schema": spec["inputSchema"]["json"]}],
+            "tool_choice": {"type": "tool", "name": TOOL_NAME},
+        }
+        if self.temperature is not None:
+            body["temperature"] = self.temperature
+        response = self.client.invoke_model(modelId=self.model, body=json.dumps(body),
+                                            contentType="application/json", accept="application/json")
+        data = json.loads(response["body"].read())
+        usage = data.get("usage", {})
+        in_tok, out_tok = usage.get("input_tokens", 0), usage.get("output_tokens", 0)
+        if data.get("stop_reason") == "refusal":
+            raise ValueError(f"model refused: {data.get('stop_details') or data.get('content')}")
+        content = []
+        for block in data.get("content", []):
+            if block.get("type") == "tool_use":
+                content.append({"toolUse": {"input": block["input"]}})
+            elif block.get("type") == "text":
+                content.append({"text": block["text"]})
+        return content, in_tok, out_tok
 
     def rerank(self, query: str, docs: list[dict]) -> RerankResult:
         texts = [d["text"] for d in docs]

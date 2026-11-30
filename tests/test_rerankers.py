@@ -57,6 +57,56 @@ def test_llm_batches_chunks_and_scores_in_input_order():
     assert "extra" in result.to_dict()
 
 
+class FakeClaudeInvoke(FakeBedrock):
+    """Bedrock InvokeModel with a Messages API body, answering the same way as FakeBedrock."""
+
+    def __init__(self, refuse=False, **kw):
+        super().__init__(**kw)
+        self.refuse = refuse
+
+    def invoke_model(self, modelId, body, **kwargs):
+        import io
+        import json
+        req = json.loads(body)
+        self.calls.append(req)
+        if self.refuse:
+            out = {"content": [], "stop_reason": "refusal", "usage": {"input_tokens": 50, "output_tokens": 0}}
+        else:
+            text = req["messages"][0]["content"][0]["text"]
+            converse = self.converse(messages=[{"content": [{"text": text}]}])
+            self.calls.pop()
+            judgments = converse["output"]["message"]["content"][0]["toolUse"]["input"]
+            out = {"content": [{"type": "tool_use", "id": "t1", "name": TOOL_NAME, "input": judgments}],
+                   "stop_reason": "tool_use", "usage": {"input_tokens": 100, "output_tokens": 20}}
+        return {"body": io.BytesIO(json.dumps(out).encode())}
+
+
+def test_claude_5_uses_invoke_model_without_temperature():
+    client = FakeClaudeInvoke()
+    r = BedrockLLMReranker(client, model="us.anthropic.claude-haiku-5-5", name="haiku-b2", batch_size=2)
+    result = r.rerank("q", docs("bad", "good good", "good"))
+    assert len(client.calls) == 2
+    assert all("temperature" not in c for c in client.calls)
+    assert all(c["tool_choice"] == {"type": "tool", "name": TOOL_NAME} for c in client.calls)
+    assert all(c["tools"][0]["input_schema"]["required"] == ["judgments"] for c in client.calls)
+    assert result.extra["relevance"] == [0, 60, 30]
+    assert result.usage == {"input_tokens": 200, "output_tokens": 40, "requests": 2}
+    assert r.config()["temperature"] is None
+
+
+def test_older_claude_keeps_temperature():
+    client = FakeClaudeInvoke()
+    r = BedrockLLMReranker(client, model="us.anthropic.claude-haiku-4-5-20251001-v1:0", name="n")
+    r.rerank("q", docs("good"))
+    assert client.calls[0]["temperature"] == 0.0
+
+
+def test_claude_refusal_is_a_failed_query():
+    with pytest.raises(ValueError, match="refused"):
+        BedrockLLMReranker(FakeClaudeInvoke(refuse=True), model="anthropic.claude-haiku-5-5",
+                           name="n").rerank("q", docs("good"))
+
+
 def test_llm_rank_breaks_ties_inside_a_batch_only_slightly():
     r = BedrockLLMReranker(FakeBedrock(), model="m", name="n", batch_size=10)
     result = r.rerank("q", docs("good", "good"))

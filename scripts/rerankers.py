@@ -5,7 +5,7 @@ returns one score per doc, in input order.
 - JevReranker:    TypeSafe Jev, one Noul (yes/no probability) per (query, doc)
 - CohereReranker: Cohere Rerank v2 endpoint
 - BedrockCohereReranker: the same Cohere Rerank models, called through Amazon Bedrock
-- BedrockLLMReranker (llm_rerankers.py): Haiku 4.5 / Nova Lite judging batches of chunks
+- BedrockLLMReranker (llm_rerankers.py): Haiku 5.5 / Nova Lite judging batches of chunks
 - LayaReranker (laya_reranker.py): open-source Laya decision model, run locally
 """
 

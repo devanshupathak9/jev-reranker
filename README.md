@@ -1,6 +1,6 @@
 # Jev as a RAG reranker and chunk filter
 
-Benchmarking **TypeSafe Jev** against **Cohere Rerank**, the open-source **Laya** decision model, and cheap general LLMs (**Claude Haiku 4.5**, **Amazon Nova Lite**) as RAG rerankers and threshold-based chunk filters on [BEIR](https://github.com/beir-cellar/beir) datasets. Each one is measured on quality, latency and cost.
+Benchmarking **TypeSafe Jev** against **Cohere Rerank**, the open-source **Laya** decision model, and cheap general LLMs (**Claude Haiku 5.5**, **Amazon Nova Lite**) as RAG rerankers and threshold-based chunk filters on [BEIR](https://github.com/beir-cellar/beir) datasets. Each one is measured on quality, latency and cost.
 
 A RAG pipeline normally sends a fixed top-k of retrieved chunks to the LLM. A decision model like Jev returns a *probability* that each chunk is relevant. This project tests whether those probabilities are good enough to rank chunks, and to **filter** them: keep every chunk with score ≥ t instead of a fixed k. That way, easy questions send fewer chunks and hard questions send more.
 
@@ -29,7 +29,7 @@ BEIR dataset (default: SciFact, 300 test queries)
         ├─ laya            Laya, local open-source decision model: same yes/no question, score = P(yes)
         ├─ cohere          Cohere Rerank (v3.5 by default) via the Cohere API
         ├─ bedrock-cohere  the same Cohere Rerank models via Amazon Bedrock
-        ├─ haiku           Claude Haiku 4.5 via Bedrock: batches of chunks scored 0–100
+        ├─ haiku           Claude Haiku 5.5 via Bedrock: batches of chunks scored 0–100
         └─ nova-lite       Amazon Nova Lite via Bedrock: batches of chunks scored 0–100
 ```
 
@@ -38,7 +38,7 @@ BEIR dataset (default: SciFact, 300 test queries)
 | **Jev** | One request per chunk: *"Does this passage contain information that answers the query?"* Chunks can't influence each other; a query's requests run in parallel. | Yes, P(yes) | TypeSafe API |
 | **Laya** | The same yes/no question as Jev (`noul`), all of a query's chunks in one `predict_batch`. | Yes, P(yes) | Your machine (CPU / MPS / CUDA) |
 | **Cohere Rerank** | One request per query with all its chunks. | Relevance score | Cohere API or Bedrock |
-| **Haiku / Nova Lite** | Each request carries the query plus a batch of chunks (default 10). Through a forced tool call at temperature 0, the model returns a 0–100 relevance on a fixed rubric, a yes/no `relevant` and an in-batch rank for each chunk. Score = relevance / 100, with the rank breaking ties. | No, a written-out number | Bedrock |
+| **Haiku / Nova Lite** | Each request carries the query plus a batch of chunks (default 10). Through a forced tool call (temperature 0 where the model allows it; Claude 5 models reject it), the model returns a 0–100 relevance on a fixed rubric, a yes/no `relevant` and an in-batch rank for each chunk. Score = relevance / 100, with the rank breaking ties. | No, a written-out number | Bedrock |
 
 Every chunk is truncated to 300 words before **any** reranker sees it, so they all judge exactly the same text.
 
@@ -87,7 +87,7 @@ jev-reranker/
 ├── scripts/                    the benchmark harness
 │   ├── data.py                 step 1: download a BEIR dataset, build BM25 top-N candidates -> data/
 │   ├── rerankers.py            shared interface + BM25 / Jev / Cohere / Bedrock Cohere rerankers
-│   ├── llm_rerankers.py        Haiku 4.5 / Nova Lite on Bedrock, batches of chunks per request
+│   ├── llm_rerankers.py        Haiku 5.5 / Nova Lite on Bedrock, batches of chunks per request
 │   ├── laya_reranker.py        Laya, run locally
 │   ├── run.py                  step 2: rerank every query with one reranker, cache API calls,
 │   │                           write results/<dataset>/<name>_d<depth>.jsonl + .meta.json
@@ -168,7 +168,7 @@ python scripts/run.py --reranker jev --depth 50               # rerank more cand
 python scripts/run.py --reranker cohere --cohere-model rerank-v4.0-pro
 python scripts/run.py --reranker cohere --min-interval 6.5    # Cohere trial key: 10 calls/min
 python scripts/run.py --reranker haiku --batch-size 5         # chunks per LLM request (run name: haiku-b5)
-python scripts/run.py --reranker haiku --llm-model eu.anthropic.claude-haiku-4-5-20251001-v1:0   # other region
+python scripts/run.py --reranker haiku --llm-model global.anthropic.claude-haiku-5-5   # global profile (no regional premium)
 python scripts/run.py --reranker laya --laya-revision <commit>   # pin a Laya checkpoint
 ```
 
