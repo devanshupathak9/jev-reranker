@@ -1,18 +1,18 @@
-"""Try the Jev reranker on a few chunks. Needs TYPESAFE_API_KEY (and JEV_MODEL) in .env.
-
+"""
+Try the Jev reranker on a few chunks. Needs TYPESAFE_API_KEY (and JEV_MODEL) in .env.
 Usage:
     python scripts/try_jev.py
     python scripts/try_jev.py --query "How do I reset my password?" --chunks "Go to Settings > Security." "Our office is in Berlin."
     python scripts/try_jev.py --prompt "Is this passage about the same topic as the query?"
 """
 
-import argparse
 import sys
+import argparse
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
-from jev_rerank import DEFAULT_PROMPT, JevReranker  # noqa: E402
+from jev_rerank import DEFAULT_PROMPT, JevReranker
 
 QUERY = "Does vitamin D reduce the risk of fractures?"
 CHUNKS = [
@@ -43,7 +43,7 @@ def main(argv=None):
     for r in ranked:
         print(f"  {r.score:.3f}  (input #{r.index})  {r.text}")
     if not ranked:
-        print("  no chunk passed the threshold")
+        print("No chunk passed the threshold")
 
 
 if __name__ == "__main__":

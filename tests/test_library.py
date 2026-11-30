@@ -1,7 +1,5 @@
-from types import SimpleNamespace
-
 import pytest
-
+from types import SimpleNamespace
 from jev_rerank import JevReranker
 
 CHUNKS = ["cats purr", "dogs bark", "dogs wag tails"]

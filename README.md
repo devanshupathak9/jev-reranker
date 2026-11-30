@@ -66,6 +66,8 @@ scripts/
   try_jev.py     try the library on your own query / chunks
   data.py        download BEIR dataset, build BM25 candidates
   rerankers.py   BM25 / Jev / Cohere rerankers for the benchmark (Jev uses jev_rerank)
+  llm_rerankers.py  Haiku 4.5 / Nova Lite on Bedrock, batches of chunks per request
+  laya_reranker.py  Laya, local open-source decision model
   run.py         rerank all queries, cache API calls, save results/<dataset>/*.jsonl
   metrics.py     nDCG, MRR, recall, threshold filter, calibration
 tests/           library unit tests (no API keys needed)
@@ -95,6 +97,23 @@ python scripts/run.py --reranker cohere --cohere-model rerank-v4.0-pro --depth 5
 python scripts/run.py --reranker cohere --min-interval 6.5   # Cohere trial key: 10 calls/min
 python scripts/run.py --reranker bedrock-cohere            # Cohere via Amazon Bedrock (pip install boto3; AWS credentials)
 ```
+
+### Small LLMs and Laya
+
+Can a cheap general LLM, which can reason a little, filter chunks better than a decision model?
+
+```bash
+pip install boto3                  # Haiku 4.5 + Nova Lite through Bedrock (enable model access in the console)
+python scripts/run.py --reranker haiku     --limit 5                 # 10 chunks per request (default)
+python scripts/run.py --reranker nova-lite --limit 5 --batch-size 5  # 5 chunks per request
+python scripts/run.py --reranker haiku --llm-model eu.anthropic.claude-haiku-4-5-20251001-v1:0   # other region
+
+pip install laya==0.5.4            # local; pulls in torch + transformers, downloads the checkpoint on first run
+python scripts/run.py --reranker laya --limit 5 [--laya-device mps] [--laya-revision <commit>]
+```
+
+- **Haiku / Nova Lite** (`scripts/llm_rerankers.py`): each request carries the query plus a batch of chunks. The model returns, per chunk, a 0–100 relevance on a fixed rubric, a yes/no `relevant`, and its rank within the batch (via a forced tool call, temperature 0). Score = relevance/100, with the in-batch rank breaking ties. The labels are saved in each row's `extra`. Runs are named `<model>-b<batch size>`, so batch sizes 5 and 10 don't overwrite each other. Add the token prices to `.env` for the cost column.
+- **Laya** (`scripts/laya_reranker.py`): the open-source [Laya](https://github.com/NandhaKishorM/laya) decision model, asked the same yes/no question as Jev (`noul`, score = P(yes)), all of a query's chunks in one `predict_batch`. It runs on your machine, so its latency isn't comparable to the APIs and its cost column is 0.
 
 Set `DATASET` / `DEPTH` in the first notebook cell to match.
 

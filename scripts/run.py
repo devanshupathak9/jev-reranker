@@ -5,9 +5,13 @@ Usage:
     python scripts/run.py --reranker jev    --dataset scifact --depth 20 --limit 5
     python scripts/run.py --reranker cohere --dataset scifact --depth 20 --cohere-model rerank-v3.5
     python scripts/run.py --reranker bedrock-cohere --limit 5        # needs boto3 + AWS credentials
+    python scripts/run.py --reranker haiku     --limit 5 --batch-size 10   # LLM via Bedrock, 10 chunks per call
+    python scripts/run.py --reranker nova-lite --limit 5 --batch-size 5
+    python scripts/run.py --reranker laya      --limit 5                    # local, needs `pip install laya`
 
 Every API response is cached under cache/, so re-running costs $0.
 Output: results/<dataset>/<reranker>_d<depth>.jsonl (+ .meta.json)
+LLM runs are named <reranker>-b<batch size>, e.g. haiku-b10_d20.jsonl.
 """
 
 import argparse
@@ -18,7 +22,7 @@ import platform
 import sys
 import time
 from datetime import datetime, timezone
-from importlib.metadata import version
+from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 
 from tqdm import tqdm
@@ -26,6 +30,8 @@ from tqdm import tqdm
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from data import ROOT, load_candidates, write_jsonl  # noqa: E402
 from rerankers import BedrockCohereReranker, BM25Reranker, CohereReranker, JevReranker  # noqa: E402
+
+LLM_RERANKERS = ("haiku", "nova-lite")
 
 CACHE_DIR = ROOT / "cache"
 RESULTS_DIR = ROOT / "results"
@@ -88,6 +94,15 @@ def rerank_all(
     return rows
 
 
+def bedrock_client():
+    import boto3
+    from botocore.config import Config
+
+    region = os.environ.get("AWS_REGION") or os.environ.get("AWS_DEFAULT_REGION") or "us-east-1"
+    config = Config(retries={"max_attempts": 8, "mode": "adaptive"}, read_timeout=120)
+    return boto3.client("bedrock-runtime", region_name=region, config=config)
+
+
 def make_reranker(args):
     if args.reranker == "bm25":
         return BM25Reranker()
@@ -101,17 +116,38 @@ def make_reranker(args):
 
         return CohereReranker(cohere.ClientV2(), model=args.cohere_model)
     if args.reranker == "bedrock-cohere":
-        import boto3
+        return BedrockCohereReranker(bedrock_client(), model=args.bedrock_model)
+    if args.reranker in LLM_RERANKERS:
+        from llm_rerankers import DEFAULT_MODELS, BedrockLLMReranker
 
-        region = os.environ.get("AWS_REGION") or os.environ.get("AWS_DEFAULT_REGION") or "us-east-1"
-        client = boto3.client("bedrock-runtime", region_name=region)
-        return BedrockCohereReranker(client, model=args.bedrock_model)
+        return BedrockLLMReranker(
+            bedrock_client(),
+            model=args.llm_model or DEFAULT_MODELS[args.reranker],
+            name=f"{args.reranker}-b{args.batch_size}",
+            batch_size=args.batch_size,
+            concurrency=args.llm_concurrency,
+        )
+    if args.reranker == "laya":
+        from laya import Router
+        from laya_reranker import LayaReranker
+
+        # vega=False: plain encoder checkpoints only, no LLM-backed lane
+        router = Router(device=args.laya_device, revision=args.laya_revision, vega=False, default=args.laya_model)
+        return LayaReranker(router, model=args.laya_model, revision=args.laya_revision)
     raise ValueError(args.reranker)
+
+
+def installed_version(package: str) -> str | None:
+    try:
+        return version(package)
+    except PackageNotFoundError:
+        return None
 
 
 def main(argv=None) -> Path:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--reranker", choices=["bm25", "jev", "cohere", "bedrock-cohere"], required=True)
+    parser.add_argument("--reranker", choices=["bm25", "jev", "cohere", "bedrock-cohere", *LLM_RERANKERS, "laya"],
+                        required=True)
     parser.add_argument("--dataset", default="scifact")
     parser.add_argument("--depth", type=int, default=20, help="how many BM25 candidates to rerank")
     parser.add_argument("--limit", type=int, help="only the first N queries (smoke test)")
@@ -119,6 +155,13 @@ def main(argv=None) -> Path:
     parser.add_argument("--cohere-model", default="rerank-v3.5")
     parser.add_argument("--bedrock-model", default="cohere.rerank-v3-5:0", help="Bedrock model id for bedrock-cohere")
     parser.add_argument("--concurrency", type=int, default=16, help="parallel Jev requests per query")
+    parser.add_argument("--llm-model", help="Bedrock model / inference profile id for haiku or nova-lite "
+                                            "(default: the us. cross-region profile)")
+    parser.add_argument("--batch-size", type=int, default=10, help="chunks per LLM request (haiku, nova-lite)")
+    parser.add_argument("--llm-concurrency", type=int, default=4, help="parallel LLM batch requests per query")
+    parser.add_argument("--laya-model", default="english", choices=["english", "multilingual", "typed-decisions"])
+    parser.add_argument("--laya-revision", help="pin a Laya checkpoint revision (Hugging Face commit)")
+    parser.add_argument("--laya-device", help="cpu / mps / cuda (default: auto)")
     parser.add_argument("--min-interval", type=float, default=0.0,
                         help="seconds between API calls; 6.5 for a Cohere trial key (10 calls/min)")
     args = parser.parse_args(argv)
@@ -144,6 +187,8 @@ def main(argv=None) -> Path:
         "failures": failures,
         "typesafe_sdk": version("typesafe-sdk"),
         "cohere_sdk": version("cohere"),
+        "laya": installed_version("laya"),
+        "boto3": installed_version("boto3"),
         "run_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "machine": platform.node(),
     }
