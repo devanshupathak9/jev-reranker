@@ -1,0 +1,16 @@
+{
+  "name": "cohere-bedrock-rerank-v3-5",
+  "model": "cohere.rerank-v3-5:0",
+  "models_seen": [
+    "cohere.rerank-v3-5:0"
+  ],
+  "dataset": "scifact",
+  "depth": 20,
+  "max_words": 300,
+  "queries": 5,
+  "failures": 0,
+  "typesafe_sdk": "0.7.2",
+  "cohere_sdk": "7.1.1",
+  "run_at": "2026-10-20T11:44:24+00:00",
+  "machine": "Devanshus-MacBook-Air-383.local"
+}
