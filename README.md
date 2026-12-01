@@ -48,7 +48,7 @@ source setup.sh      # creates + activates .venv, installs everything, runs the 
 
 Then fill in `.env` (see `.env.example`):
 
-- **Jev:** `TYPESAFE_API_KEY` and `JEV_MODEL`. Pin an exact model (e.g. `jev-1.13.0`), not `jev-latest`.
+- **Jev:** `TYPESAFE_API_KEY` and `JEV_MODEL`. Pin an exact model (e.g. `jev-1.14.0`), not `jev-latest`.
 - **Bedrock (Cohere, Haiku, Nova Lite):** AWS credentials and `AWS_REGION`, with model access enabled in the Bedrock console.
 - **Cohere API:** `COHERE_API_KEY`, only needed for `--reranker cohere`.
 - **Prices:** the `*_USD_PER_*` values for the notebook's cost column; already filled in `.env.example`.
@@ -116,25 +116,26 @@ SciFact, 300 queries, BM25 top-20 reranked. Quality is measured on the 298 queri
 
 | Metric | Jev | Cohere 3.5 | Haiku 5.5 | Nova Lite | Laya | BM25 | Best |
 |---|---|---|---|---|---|---|---|
-| nDCG@10 | 0.741 | 0.733 | 0.729 | 0.710 | 0.533 | 0.661 | Tie: Jev = Cohere = Haiku |
-| MRR@10 | 0.728 | 0.713 | 0.708 | 0.689 | 0.465 | 0.630 | Tie (not significance-tested) |
-| Recall@10 | 0.815 | 0.811 | 0.818 | 0.803 | 0.765 | 0.772 | Tie (not significance-tested) |
-| Calibration error (ECE, lower is better) | 0.04 | 0.08 | 0.18 | 0.21 | 0.25 | – | Lowest: Jev (see note) |
+| nDCG@10 | 0.744 | 0.733 | 0.729 | 0.710 | 0.533 | 0.661 | Tie: Jev = Cohere = Haiku |
+| MRR@10 | 0.730 | 0.713 | 0.708 | 0.689 | 0.465 | 0.630 | Tie (not significance-tested) |
+| Recall@10 | 0.819 | 0.811 | 0.818 | 0.803 | 0.765 | 0.772 | Tie (not significance-tested) |
+| Calibration error (ECE, lower is better) | 0.05 | 0.08 | 0.18 | 0.21 | 0.25 | – | Lowest: Jev (see note) |
 | Cost per 1K queries | **$0.55** | $2.00 | $1.90 | $0.60 | $0 (local) | $0 | Jev |
 | Total cost, 300 queries | **$0.17** | $0.60 | $0.57 | $0.18 | $0 | $0 | Jev |
-| Latency per query (median) | 570 ms | **449 ms** | 1.5 s | 2.0 s | 9.4 s | – | Cohere |
+| Latency per query (median) | 544 ms | **449 ms** | 1.5 s | 2.0 s | 9.4 s | – | Cohere |
 | Failed queries | 0 | 0 | 0 (7 refused, answered by fallback) | 2 (empty answers) | 0 | 0 | All but Nova Lite |
 
-- **Ranking:** Jev, Cohere and Haiku are statistically tied (paired bootstrap: the 95% CI of the nDCG@10 difference includes 0). Nova Lite is significantly below Jev (−0.032, CI [−0.052, −0.012]). Laya ranks worse than plain BM25.
-- **Chunk filter:** on SciFact, a score threshold ties with a fixed top-k; it doesn't beat it. Jev at t = 0.1 keeps 2.9 chunks per query with 88% recall, while a fixed top-3 keeps 3 chunks with 89%. Cohere at t = 0.2 does the same (3.4 chunks, 89%). Jev at t = 0.05 keeps 5.0 chunks with 97% recall, vs 95% for a fixed top-5. A threshold also leaves some queries with no chunk (10% for Jev at t = 0.1), so it needs a top-1 fallback.
-- **Calibration:** Jev has the lowest ECE (0.04), but mostly because 86% of its scores are below 0.1, where it is accurate. Above that it is over-confident: chunks it scores 0.4–0.6 are relevant about 20% of the time, and 0.8–0.9 about 48%. Cohere is closer to the diagonal in the mid-range (0.8–0.9 → 83%). No reranker's score can be read as a literal probability, so a threshold has to be chosen on labelled data, for Jev as for the others. See the [calibration chart](results/figures/scifact_calibration.png).
+- **Ranking:** Jev, Cohere and Haiku are statistically tied (paired bootstrap: the 95% CI of the nDCG@10 difference includes 0). Nova Lite is significantly below Jev (−0.034, CI [−0.055, −0.015]). Laya ranks worse than plain BM25.
+- **Chunk filter:** on SciFact, a score threshold ties with a fixed top-k; it doesn't beat it. Jev at t = 0.1 keeps 3.2 chunks per query with 90% recall, while a fixed top-3 keeps 3 chunks with 90%. Cohere at t = 0.2 does the same (3.4 chunks, 89%). Jev at t = 0.05 keeps 5.6 chunks with 98% recall, vs 96% for a fixed top-5. A threshold also leaves some queries with no chunk (9% for Jev at t = 0.1), so it needs a top-1 fallback.
+- **Calibration:** Jev has the lowest ECE (0.05), but mostly because 85% of its scores are below 0.1, where it is accurate. Above that it is over-confident: chunks it scores 0.4–0.6 are relevant about 20% of the time, and 0.8–0.9 about 52%. Cohere is closer to the diagonal in the mid-range (0.8–0.9 → 83%). No reranker's score can be read as a literal probability, so a threshold has to be chosen on labelled data, for Jev as for the others. See the [calibration chart](results/figures/scifact_calibration.png).
+- **Jev 1.14 vs 1.13:** practically the same. nDCG@10 0.744 vs 0.741 (+0.003, CI [−0.005, +0.010], not significant), scores correlate 0.99, and the over-confidence pattern is unchanged. 1.14 scores slightly higher on average, so a given threshold keeps a few more chunks. The 1.13.0 run is kept in `results/scifact/archive/`.
 - **Reliability:** Haiku 5.5's safety classifier refused 7 biomedical queries (2.3%, category `bio`). Following Anthropic's documented client-side fallback, those batches were re-sent to Haiku 4.5 (`--llm-fallback-model`, priced separately in the cost above). Nova Lite returned an empty answer for 2 queries even after 3 attempts.
 
 **Verdict:** Jev ties Cohere Rerank 3.5 on quality at about 27% of the cost ($0.55 vs $2.00 per 1K queries). Haiku 5.5 also ties on quality but costs about 3.5× Jev, is about 3× slower and needs a fallback for safety refusals. On this dataset, threshold filtering matches a fixed top-k rather than beating it.
 
 Figures: [nDCG](results/figures/scifact_ndcg.png) · [chunk filter](results/figures/scifact_chunk_filter.png) · [calibration](results/figures/scifact_calibration.png) · [latency](results/figures/scifact_latency.png). Full table: [`results/scifact_summary_d20.csv`](results/scifact_summary_d20.csv).
 
-Models: `jev-1.13.0`, `cohere.rerank-v3-5:0`, `us.anthropic.claude-haiku-5-5` (fallback `us.anthropic.claude-haiku-4-5-20251001-v1:0`), `us.amazon.nova-lite-v1:0` (LLMs in batches of 10), Laya 0.5.8 `english`. Run 30 Nov – 1 Dec 2026; prices as in `.env.example`.
+Models: `jev-1.14.0` (1.13.0 in `results/scifact/archive/`), `cohere.rerank-v3-5:0`, `us.anthropic.claude-haiku-5-5` (fallback `us.anthropic.claude-haiku-4-5-20251001-v1:0`), `us.amazon.nova-lite-v1:0` (LLMs in batches of 10), Laya 0.5.8 `english`. Run 30 Nov – 1 Dec 2026; prices as in `.env.example`.
 
 ## Limitations
 

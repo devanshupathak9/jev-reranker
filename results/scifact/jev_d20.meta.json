@@ -1,10 +1,12 @@
 {
   "name": "jev",
-  "model": "jev-1.13.0",
+  "model": "jev-1.14.0",
   "prompt": "Does this passage contain information that answers the query?",
   "models_seen": [
-    "jev-1.13.0"
+    "jev-1.14.0"
   ],
+  "fallback_model": null,
+  "served_by_fallback": 0,
   "dataset": "scifact",
   "depth": 20,
   "max_words": 300,
@@ -12,8 +14,8 @@
   "failures": 0,
   "typesafe_sdk": "0.7.2",
   "cohere_sdk": "7.1.1",
-  "laya": null,
+  "laya": "0.5.8",
   "boto3": "1.43.115",
-  "run_at": "2026-11-30T09:13:35+00:00",
+  "run_at": "2026-12-01T08:34:58+00:00",
   "machine": "Devanshus-MacBook-Air-472.local"
 }
