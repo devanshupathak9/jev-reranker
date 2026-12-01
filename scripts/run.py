@@ -103,6 +103,17 @@ def bedrock_client():
     return boto3.client("bedrock-runtime", region_name=region, config=config)
 
 
+# Where a refused batch goes. Claude Haiku 5.5's safety classifiers can decline biomedical text;
+# Anthropic's documented fix is to resend the request to another Claude model.
+DEFAULT_LLM_FALLBACK = {"haiku": "us.anthropic.claude-haiku-4-5-20251001-v1:0"}
+
+
+def llm_fallback(args) -> str | None:
+    if args.llm_fallback_model:
+        return None if args.llm_fallback_model.lower() == "none" else args.llm_fallback_model
+    return DEFAULT_LLM_FALLBACK.get(args.reranker)
+
+
 def make_reranker(args):
     if args.reranker == "bm25":
         return BM25Reranker()
@@ -126,6 +137,7 @@ def make_reranker(args):
             name=f"{args.reranker}-b{args.batch_size}",
             batch_size=args.batch_size,
             concurrency=args.llm_concurrency,
+            fallback_model=llm_fallback(args),
         )
     if args.reranker == "laya":
         from laya import Router
@@ -157,6 +169,8 @@ def main(argv=None) -> Path:
     parser.add_argument("--concurrency", type=int, default=16, help="parallel Jev requests per query")
     parser.add_argument("--llm-model", help="Bedrock model / inference profile id for haiku or nova-lite "
                                             "(default: the us. cross-region profile)")
+    parser.add_argument("--llm-fallback-model", help="model for batches the LLM refuses (haiku default: "
+                                                     "Haiku 4.5); 'none' to keep refusals as failures")
     parser.add_argument("--batch-size", type=int, default=10, help="chunks per LLM request (haiku, nova-lite)")
     parser.add_argument("--llm-concurrency", type=int, default=4, help="parallel LLM batch requests per query")
     parser.add_argument("--laya-model", default="english", choices=["english", "multilingual", "typed-decisions"])
@@ -180,6 +194,8 @@ def main(argv=None) -> Path:
     meta = {
         **reranker.config(),
         "models_seen": sorted({r["model"] for r in rows if "model" in r}),
+        "fallback_model": getattr(reranker, "fallback_model", None),
+        "served_by_fallback": sum("fallback_requests" in r.get("usage", {}) for r in rows),
         "dataset": args.dataset,
         "depth": args.depth,
         "max_words": args.max_words,

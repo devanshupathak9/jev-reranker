@@ -101,10 +101,46 @@ def test_older_claude_keeps_temperature():
     assert client.calls[0]["temperature"] == 0.0
 
 
-def test_claude_refusal_is_a_failed_query():
+def test_claude_refusal_without_fallback_fails_after_one_request():
+    client = FakeClaudeInvoke(refuse=True)
     with pytest.raises(ValueError, match="refused"):
-        BedrockLLMReranker(FakeClaudeInvoke(refuse=True), model="anthropic.claude-haiku-5-5",
-                           name="n").rerank("q", docs("good"))
+        BedrockLLMReranker(client, model="anthropic.claude-haiku-5-5", name="n").rerank("q", docs("good"))
+    assert len(client.calls) == 1  # a refusal is not retried on the same model
+
+
+class RefusesOneModel(FakeClaudeInvoke):
+    def __init__(self, refusing_model):
+        super().__init__()
+        self.refusing_model = refusing_model
+        self.models = []
+
+    def invoke_model(self, modelId, body, **kwargs):
+        self.models.append(modelId)
+        self.refuse = modelId == self.refusing_model
+        return super().invoke_model(modelId, body, **kwargs)
+
+
+def test_claude_refusal_goes_to_the_fallback_model():
+    primary, fallback = "us.anthropic.claude-haiku-5-5", "us.anthropic.claude-haiku-4-5-20251001-v1:0"
+    client = RefusesOneModel(primary)
+    r = BedrockLLMReranker(client, model=primary, name="haiku-b10", fallback_model=fallback)
+    result = r.rerank("q", docs("bad", "good good"))
+    assert client.models == [primary, fallback]
+    assert "temperature" not in client.calls[0] and client.calls[1]["temperature"] == 0.0
+    assert result.extra["relevance"] == [0, 60]
+    assert result.extra["by_fallback"] == [True, True]
+    assert result.model == f"{primary}+fallback:{fallback}"
+    assert result.usage == {"input_tokens": 50, "output_tokens": 0, "requests": 1,
+                            "fallback_input_tokens": 100, "fallback_output_tokens": 20, "fallback_requests": 1}
+    assert "fallback" not in str(r.config())  # cached non-refused answers stay valid
+
+
+def test_no_fallback_fields_when_nothing_was_refused():
+    client = FakeClaudeInvoke()
+    r = BedrockLLMReranker(client, model="us.anthropic.claude-haiku-5-5", name="n", fallback_model="x")
+    result = r.rerank("q", docs("good"))
+    assert "fallback_input_tokens" not in result.usage and "by_fallback" not in result.extra
+    assert result.model == "us.anthropic.claude-haiku-5-5"
 
 
 def test_llm_rank_breaks_ties_inside_a_batch_only_slightly():

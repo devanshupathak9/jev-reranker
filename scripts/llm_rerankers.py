@@ -16,6 +16,12 @@ though they are the model's written-out numbers, not probabilities.
 Claude 5-family models reject `temperature`, so it's left out for them (config shows None).
 With a forced tool call they answer without a thinking block.
 
+Refusals: Claude 5 models run safety classifiers that can decline a request
+(stop_reason "refusal"; SciFact's biomedical passages sometimes trip the "bio" one).
+Re-sending to the same model usually gets another refusal, so a refused batch goes
+straight to `fallback_model` (Anthropic's documented client-side fallback). Fallback
+tokens are reported separately in `usage` and the row's `model` names both models.
+
 One query's batches run in parallel. A response that doesn't cover every chunk
 exactly once is retried, then raised, so run.py records the query as failed.
 """
@@ -144,6 +150,14 @@ def parse_judgments(content: list[dict], n: int) -> list[dict]:
     return judgments
 
 
+class Refusal(ValueError):
+    """The model's safety classifier declined the request. Carries the tokens it billed."""
+
+    def __init__(self, details, in_tok: int = 0, out_tok: int = 0):
+        super().__init__(f"model refused: {details}")
+        self.in_tok, self.out_tok = in_tok, out_tok
+
+
 class BedrockLLMReranker:
     def __init__(
         self,
@@ -154,6 +168,7 @@ class BedrockLLMReranker:
         concurrency: int = 4,
         max_attempts: int = 3,
         temperature: float = 0.0,
+        fallback_model: str | None = None,
     ):
         if batch_size < 1:
             raise ValueError("batch_size must be >= 1")
@@ -163,9 +178,16 @@ class BedrockLLMReranker:
         self.batch_size = batch_size
         self.concurrency = concurrency
         self.max_attempts = max_attempts
-        self.temperature = temperature if accepts_temperature(model) else None
+        self._temperature = temperature
+        self.temperature = self._temperature_for(model)
+        self.fallback_model = fallback_model
+
+    def _temperature_for(self, model: str) -> float | None:
+        return self._temperature if accepts_temperature(model) else None
 
     def config(self) -> dict:
+        # fallback_model is deliberately not part of the cache key: it only changes answers the
+        # primary model refused, and refused batches were never cached before fallback existed.
         return {
             "name": self.name,
             "model": self.model,
@@ -175,27 +197,43 @@ class BedrockLLMReranker:
             "prompt": SYSTEM_PROMPT,
         }
 
-    def _judge_batch(self, query: str, texts: list[str]) -> tuple[list[dict], int, int, int]:
-        """(judgments best-first, input tokens, output tokens, requests made)."""
+    def _attempts(self, model: str, query: str, texts: list[str]) -> tuple[list[dict], int, int, int]:
+        """Ask `model` until the answer parses. (judgments best-first, in tokens, out tokens, requests).
+        A refusal is raised at once (with the tokens spent so far), not retried on the same model."""
         in_tok = out_tok = 0
-        call = self._invoke_claude if is_claude(self.model) else self._converse
+        call = self._invoke_claude if is_claude(model) else self._converse
         for attempt in range(1, self.max_attempts + 1):
             try:
-                content, i, o = call(query, texts)
-                in_tok += i
-                out_tok += o
+                content, i, o = call(model, query, texts)
+            except Refusal as r:
+                raise Refusal(str(r).removeprefix("model refused: "), in_tok + r.in_tok, out_tok + r.out_tok) from r
+            in_tok += i
+            out_tok += o
+            try:
                 return parse_judgments(content, len(texts)), in_tok, out_tok, attempt
             except (ValueError, KeyError, TypeError) as e:
                 if attempt == self.max_attempts:
                     raise ValueError(f"bad judgments after {attempt} attempts: {e}") from e
 
-    def _converse(self, query: str, texts: list[str]) -> tuple[list[dict], int, int]:
+    def _judge_batch(self, query: str, texts: list[str]) -> dict:
+        try:
+            judgments, i, o, n = self._attempts(self.model, query, texts)
+            return {"judgments": judgments, "in": i, "out": o, "requests": n,
+                    "fb_in": 0, "fb_out": 0, "fb_requests": 0, "fallback": False}
+        except Refusal as r:
+            if not self.fallback_model:
+                raise
+            judgments, fi, fo, fn = self._attempts(self.fallback_model, query, texts)
+            return {"judgments": judgments, "in": r.in_tok, "out": r.out_tok, "requests": 1,
+                    "fb_in": fi, "fb_out": fo, "fb_requests": fn, "fallback": True}
+
+    def _converse(self, model: str, query: str, texts: list[str]) -> tuple[list[dict], int, int]:
         """Bedrock Converse (Nova, older Claude). Returns (content blocks, input tokens, output tokens)."""
         inference = {"maxTokens": 200 + 40 * len(texts)}
-        if self.temperature is not None:
-            inference["temperature"] = self.temperature
+        if self._temperature_for(model) is not None:
+            inference["temperature"] = self._temperature_for(model)
         response = self.client.converse(
-            modelId=self.model,
+            modelId=model,
             system=[{"text": SYSTEM_PROMPT}],
             messages=[{"role": "user", "content": [{"text": user_message(query, texts)}]}],
             inferenceConfig=inference,
@@ -204,7 +242,7 @@ class BedrockLLMReranker:
         usage = response.get("usage", {})
         return response["output"]["message"]["content"], usage.get("inputTokens", 0), usage.get("outputTokens", 0)
 
-    def _invoke_claude(self, query: str, texts: list[str]) -> tuple[list[dict], int, int]:
+    def _invoke_claude(self, model: str, query: str, texts: list[str]) -> tuple[list[dict], int, int]:
         """Bedrock InvokeModel with a Messages API body. Content is returned in Converse's
         block shape ({"toolUse": {"input": ...}} / {"text": ...}) so parse_judgments handles both."""
         spec = TOOL_SPEC["toolSpec"]
@@ -217,15 +255,15 @@ class BedrockLLMReranker:
                        "input_schema": spec["inputSchema"]["json"]}],
             "tool_choice": {"type": "tool", "name": TOOL_NAME},
         }
-        if self.temperature is not None:
-            body["temperature"] = self.temperature
-        response = self.client.invoke_model(modelId=self.model, body=json.dumps(body),
+        if self._temperature_for(model) is not None:
+            body["temperature"] = self._temperature_for(model)
+        response = self.client.invoke_model(modelId=model, body=json.dumps(body),
                                             contentType="application/json", accept="application/json")
         data = json.loads(response["body"].read())
         usage = data.get("usage", {})
         in_tok, out_tok = usage.get("input_tokens", 0), usage.get("output_tokens", 0)
-        if data.get("stop_reason") == "refusal":
-            raise ValueError(f"model refused: {data.get('stop_details') or data.get('content')}")
+        if data.get("stop_reason") == "refusal":  # refusals in some categories (e.g. bio) are billed
+            raise Refusal(data.get("stop_details") or data.get("content"), in_tok, out_tok)
         content = []
         for block in data.get("content", []):
             if block.get("type") == "tool_use":
@@ -246,20 +284,26 @@ class BedrockLLMReranker:
         relevance = [0] * len(texts)
         relevant = [False] * len(texts)
         batch_rank = [0] * len(texts)
-        for idx, (judgments, _, _, _) in zip(batches, answers):
+        by_fallback = [False] * len(texts)
+        for idx, answer in zip(batches, answers):
+            judgments = answer["judgments"]
             for rank, j in enumerate(judgments):
                 i = idx[int(j["id"]) - 1]
                 rel = max(0, min(100, int(j["relevance"])))
                 relevance[i], relevant[i], batch_rank[i] = rel, bool(j["relevant"]), rank
+                by_fallback[i] = answer["fallback"]
                 scores[i] = max(0.0, rel / 100 - rank / (len(judgments) * 1000))
-        return RerankResult(
-            scores=scores,
-            latency_ms=latency_ms,
-            model=self.model,
-            usage={
-                "input_tokens": sum(a[1] for a in answers),
-                "output_tokens": sum(a[2] for a in answers),
-                "requests": sum(a[3] for a in answers),
-            },
-            extra={"relevance": relevance, "relevant": relevant, "batch_rank": batch_rank},
-        )
+        usage = {
+            "input_tokens": sum(a["in"] for a in answers),
+            "output_tokens": sum(a["out"] for a in answers),
+            "requests": sum(a["requests"] for a in answers),
+        }
+        extra = {"relevance": relevance, "relevant": relevant, "batch_rank": batch_rank}
+        model = self.model
+        if any(by_fallback):
+            usage.update(fallback_input_tokens=sum(a["fb_in"] for a in answers),
+                         fallback_output_tokens=sum(a["fb_out"] for a in answers),
+                         fallback_requests=sum(a["fb_requests"] for a in answers))
+            extra["by_fallback"] = by_fallback
+            model = f"{self.model}+fallback:{self.fallback_model}"
+        return RerankResult(scores=scores, latency_ms=latency_ms, model=model, usage=usage, extra=extra)
