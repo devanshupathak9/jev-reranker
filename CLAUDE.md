@@ -35,7 +35,7 @@ Keys live in `.env` (`TYPESAFE_API_KEY`, `JEV_MODEL`, `COHERE_API_KEY`; Bedrock 
 - Failed queries are kept in the output with an `error` field and excluded from metrics later. They are never dropped.
 - `--min-interval` paces uncached API calls for rate-limited keys.
 
-**Jev scoring** is pointwise. Each (query, chunk) pair is a separate `system_one` request with a `Noul` yes/no question, and the score is P(yes). One query's requests run in parallel via a thread pool. Because scores are probabilities, `threshold=` is meaningful. Tests inject a fake client through `JevReranker(client=...)`.
+**Jev scoring** is pointwise. Each (query, chunk) pair is a separate `system_one` request with a `Noul` yes/no question, and the score is P(yes). One query's requests run in parallel via a thread pool. Scores are P(yes) in [0, 1], so `threshold=` works, but on SciFact Jev is over-confident above ~0.1, so thresholds should be chosen on labelled data. Tests inject a fake client through `JevReranker(client=...)`.
 
 ## Conventions
 

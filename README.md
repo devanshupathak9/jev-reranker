@@ -1,8 +1,8 @@
 # Jev as a RAG reranker and chunk filter
 
-Benchmarking **TypeSafe Jev** against **Cohere Rerank**, the open-source **Laya** decision model, and cheap general LLMs (**Claude Haiku 5.5**, **Amazon Nova Lite**) as RAG rerankers and threshold-based chunk filters on [BEIR](https://github.com/beir-cellar/beir) datasets. Each one is measured on quality, latency and cost.
+Benchmarking **TypeSafe Jev** against **Cohere Rerank**, the open-source **Laya** decision model, and cheap general LLMs (**Claude Haiku 5.5**, **Amazon Nova Lite**) as RAG rerankers and threshold-based chunk filters on the [BEIR](https://github.com/beir-cellar/beir) SciFact dataset. Each one is measured on quality, latency and cost. (The harness runs on any BEIR dataset; only SciFact has been run so far.)
 
-A RAG pipeline normally sends a fixed top-k of retrieved chunks to the LLM. A decision model like Jev returns a *probability* that each chunk is relevant. This project tests whether those probabilities are good enough to rank chunks, and to **filter** them: keep every chunk with score ≥ t instead of a fixed k. That way, easy questions send fewer chunks and hard questions send more.
+A RAG pipeline normally sends a fixed top-k of retrieved chunks to the LLM. A decision model like Jev returns a *probability* that each chunk is relevant. This project tests whether those scores are good enough to rank chunks, and to **filter** them: keep every chunk with score ≥ t instead of a fixed k. That way, easy questions send fewer chunks and hard questions send more.
 
 The repo has two parts:
 
@@ -31,7 +31,7 @@ BEIR dataset (default: SciFact, 300 test queries)
         └─ nova-lite       Amazon Nova Lite via Bedrock: batches of chunks scored 0–100
 ```
 
-| Reranker | How it scores | Score is a probability? | Runs on |
+| Reranker | How it scores | Score meant as a probability? | Runs on |
 |---|---|---|---|
 | **Jev** | One request per chunk: *"Does this passage contain information that answers the query?"* Chunks can't influence each other; a query's requests run in parallel. | Yes, P(yes) | TypeSafe API |
 | **Laya** | The same yes/no question as Jev (`noul`), all of a query's chunks in one `predict_batch`. | Yes, P(yes) | Your machine (CPU / MPS / CUDA) |
@@ -70,7 +70,7 @@ Enable these models under **Bedrock → Model access** in the AWS console. Overr
 ## Reproduce
 
 ```bash
-python scripts/data.py                               # 1. download SciFact, build BM25 top-20 candidates
+python scripts/data.py                               # 1. download SciFact, build BM25 top-100 candidates (runs rerank the top 20)
 python scripts/run.py --reranker jev --limit 5       # 2. smoke test one reranker; drop --limit for all 300 queries
 python scripts/run.py --reranker bm25                #    repeat for: jev, bedrock-cohere, haiku, nova-lite, laya
 jupyter notebook analysis.ipynb                      # 3. summary table and figures -> results/
@@ -116,20 +116,21 @@ SciFact, 300 queries, BM25 top-20 reranked. Quality is measured on the 298 queri
 
 | Metric | Jev | Cohere 3.5 | Haiku 5.5 | Nova Lite | Laya | BM25 | Best |
 |---|---|---|---|---|---|---|---|
-| nDCG@10 | **0.741** | 0.733 | 0.729 | 0.710 | 0.533 | 0.661 | Jev = Cohere = Haiku |
-| MRR@10 | **0.728** | 0.713 | 0.708 | 0.689 | 0.465 | 0.630 | Jev |
-| Recall@10 | 0.815 | 0.811 | **0.818** | 0.803 | 0.765 | 0.772 | Haiku (tiny margin) |
-| Calibration error (ECE, lower is better) | **0.04** | 0.08 | 0.18 | 0.21 | 0.25 | – | Jev |
+| nDCG@10 | 0.741 | 0.733 | 0.729 | 0.710 | 0.533 | 0.661 | Tie: Jev = Cohere = Haiku |
+| MRR@10 | 0.728 | 0.713 | 0.708 | 0.689 | 0.465 | 0.630 | Tie (not significance-tested) |
+| Recall@10 | 0.815 | 0.811 | 0.818 | 0.803 | 0.765 | 0.772 | Tie (not significance-tested) |
+| Calibration error (ECE, lower is better) | 0.04 | 0.08 | 0.18 | 0.21 | 0.25 | – | Lowest: Jev (see note) |
 | Cost per 1K queries | **$0.55** | $2.00 | $1.90 | $0.60 | $0 (local) | $0 | Jev |
 | Total cost, 300 queries | **$0.17** | $0.60 | $0.57 | $0.18 | $0 | $0 | Jev |
 | Latency per query (median) | 570 ms | **449 ms** | 1.5 s | 2.0 s | 9.4 s | – | Cohere |
-| Failed queries | **0** | **0** | 0 (7 refused, answered by fallback) | 2 (empty answers) | **0** | 0 | Jev / Cohere / Haiku / Laya |
+| Failed queries | 0 | 0 | 0 (7 refused, answered by fallback) | 2 (empty answers) | 0 | 0 | All but Nova Lite |
 
 - **Ranking:** Jev, Cohere and Haiku are statistically tied (paired bootstrap: the 95% CI of the nDCG@10 difference includes 0). Nova Lite is significantly below Jev (−0.032, CI [−0.052, −0.012]). Laya ranks worse than plain BM25.
-- **Chunk filter:** Jev's scores are calibrated, so a threshold means what it says. At t = 0.1, Jev keeps 2.9 chunks per query on average and keeps 87% of the relevant ones, close to a fixed top-3 (89%), but the count adapts per query. At t = 0.05 it keeps 5.0 chunks with 97% recall. Cohere and Haiku can filter about as well at a tuned threshold, but their scores aren't probabilities, so the threshold has to be tuned per dataset. At t = 0.1, 10% of queries keep no chunk, so fall back to the top chunk.
+- **Chunk filter:** on SciFact, a score threshold ties with a fixed top-k; it doesn't beat it. Jev at t = 0.1 keeps 2.9 chunks per query with 88% recall, while a fixed top-3 keeps 3 chunks with 89%. Cohere at t = 0.2 does the same (3.4 chunks, 89%). Jev at t = 0.05 keeps 5.0 chunks with 97% recall, vs 95% for a fixed top-5. A threshold also leaves some queries with no chunk (10% for Jev at t = 0.1), so it needs a top-1 fallback.
+- **Calibration:** Jev has the lowest ECE (0.04), but mostly because 86% of its scores are below 0.1, where it is accurate. Above that it is over-confident: chunks it scores 0.4–0.6 are relevant about 20% of the time, and 0.8–0.9 about 48%. Cohere is closer to the diagonal in the mid-range (0.8–0.9 → 83%). No reranker's score can be read as a literal probability, so a threshold has to be chosen on labelled data, for Jev as for the others. See the [calibration chart](results/figures/scifact_calibration.png).
 - **Reliability:** Haiku 5.5's safety classifier refused 7 biomedical queries (2.3%, category `bio`). Following Anthropic's documented client-side fallback, those batches were re-sent to Haiku 4.5 (`--llm-fallback-model`, priced separately in the cost above). Nova Lite returned an empty answer for 2 queries even after 3 attempts.
 
-**Verdict:** Jev matches Cohere Rerank on quality at about a quarter of the price, never failed, and is the only reranker whose score works directly as a relevance probability for threshold filtering.
+**Verdict:** Jev ties Cohere Rerank 3.5 on quality at about 27% of the cost ($0.55 vs $2.00 per 1K queries). Haiku 5.5 also ties on quality but costs about 3.5× Jev, is about 3× slower and needs a fallback for safety refusals. On this dataset, threshold filtering matches a fixed top-k rather than beating it.
 
 Figures: [nDCG](results/figures/scifact_ndcg.png) · [chunk filter](results/figures/scifact_chunk_filter.png) · [calibration](results/figures/scifact_calibration.png) · [latency](results/figures/scifact_latency.png). Full table: [`results/scifact_summary_d20.csv`](results/scifact_summary_d20.csv).
 
